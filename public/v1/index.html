@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f6f5ef">
+  <meta name="description" content="记录实际可用工时，安排今日事项，并在紧急插单时预览延期的影响。">
+  <title>今日有余</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><rect x="5.5" y="5.5" width="17" height="17" rx="4"/><path d="M10 10.5h8M10 14h5M10 17.5h3"/><path d="M18 17h.01" stroke-width="2.7"/></svg></span>
+        <strong>今日有余</strong>
+      </div>
+      <button class="button quiet backup-button" type="button" data-action="backup" aria-label="备份与恢复">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 8h16v12H4zM3 4h18v4H3zM10 12h4"/></svg>备份与恢复
+      </button>
+    </div>
+  </header>
+  <main class="shell">
+    <div id="app"></div>
+    <div id="status" class="feedback" role="status"></div>
+  </main>
+  <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+</body>
+</html>

@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="connect-src 'none'; base-uri 'none'; form-action 'none'"><title>日刻 · 每日计划</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff2ea;color:#18261e;font:16px/1.5 system-ui,sans-serif}main{max-width:740px;margin:auto;padding:24px}h1{margin:0}button,input,select{font:inherit}button,select,input:not([type=checkbox]){padding:8px;border:1px solid #a8b9ab;border-radius:8px;background:white;color:inherit}button{cursor:pointer}button:disabled{opacity:.45}button.primary{background:#243f30;color:white}section,form{background:#fff;border-radius:14px;padding:16px;margin:14px 0}header,nav,.row,.tools,label.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.row{border-top:1px solid #dae1d9;padding:8px 0}.grow{flex:1;overflow-wrap:anywhere}.muted{color:#506658}.warn{color:#a83924}output{font-size:28px;font-weight:700;display:block}.row input{width:20px;height:20px;accent-color:#305d46}dialog{border:0;border-radius:12px;max-width:calc(100% - 32px);width:450px;padding:18px}dialog::backdrop{background:#17241cb0}dialog form{margin:0;padding:0}dialog label.field{display:grid;gap:4px;margin:10px 0}dialog label.field input{width:100%}button[aria-pressed=true]{background:#d9e7d7}
+</style>
+</head>
+<body>
+<main>
+<header><h1 class="grow">日刻</h1><button id="backup">备份</button></header>
+<nav aria-label="日期"><button id="prev" aria-label="前一天">‹</button><button id="today">今天</button><button id="tomorrow">明天</button><button id="next" aria-label="后一天">›</button><span id="date"></span></nav>
+<section><label class="line">可用分钟 <input id="budget" type="number" min="0" max="1440" required style="width:94px"></label><output id="total"></output><div id="details" class="muted"></div></section>
+<div class="tools"><button id="add" class="primary">添加事项</button><button id="urgent">加入急事</button><button id="adjust">调整安排</button></div>
+<section><header><strong class="grow">事项清单</strong><button id="clear">清除演示</button></header><div id="list"></div></section>
+<section><strong>变动记录</strong><div id="history"></div></section>
+<p id="status" role="status"></p>
+</main>
+<dialog id="editor" aria-labelledby="editor-title"><form id="task-form">
+<h2 id="editor-title"></h2><label class="field">事项名称<input id="name" maxlength="100" required></label><label class="field">预计分钟<input id="minutes" type="number" min="1" max="1440" required></label><label class="field">重要性<select id="importance"><option value="0">较低</option><option value="1">普通</option><option value="2">高</option></select></label><label class="line"><input id="must" type="checkbox"> 当天必做</label>
+<p class="tools"><button class="primary">保存事项</button><button type="button" data-close>取消</button></p></form></dialog>
+<dialog id="move" aria-labelledby="move-title"><form id="move-form"><h2 id="move-title">推迟到次日</h2><div id="choices"></div><p id="preview" role="status"></p><label class="field">变动原因<input id="reason" required maxlength="200"></label><div class="tools"><button id="commit" class="primary">确认推迟</button><button type="button" data-close>关闭</button></div></form></dialog>
+<dialog id="files" aria-labelledby="files-title"><h2 id="files-title">数据备份</h2><button id="export">导出备份</button><label class="field">选择备份文件<input id="import" type="file" accept=".json"></label><p id="file-status" role="status"></p><button data-close>关闭</button></dialog>
+<script>
+'use strict';
+const $ = selector => document.querySelector(selector);
+const localDate = (offset = 0, base = new Date()) => {
+  const date = new Date(base);
+  date.setDate(date.getDate() + offset);
+  return [date.getFullYear(), date.getMonth()+1, date.getDate()].map((part,index)=>String(part).padStart(index ? 2 : 4,'0')).join('-');
+};
+const shift = (day, delta) => localDate(delta, new Date(day+'T12:00:00'));
+const key = 'rike-plan:' + location.pathname.replace(/[^/]*$/, '');
+let today = localDate();
+let day = today;
+const demo = [
+  ['整理本周进度',45,2,true],['更新项目反馈',50,2,false],['阅读行业资料',35,0,false]
+].map(([name,minutes,importance,must],id)=>({id,name,minutes,importance,must,day,done:false,demo:true,move:null}));
+const isDate = text => typeof text === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(text) && shift(text,0) === text;
+const integer = (value,min,max) => Number.isSafeInteger(value) && value >= min && value <= max;
+const words = (value,max) => typeof value === 'string' && value.trim() && value.length <= max;
+function parse(raw) {
+  const value=JSON.parse(raw);
+  if (!value || value.version!==1 || !Array.isArray(value.tasks) || !Array.isArray(value.moves) || !value.budgets || Array.isArray(value.budgets) || typeof value.budgets!=='object') throw Error();
+  const unique = (items)=>new Set(items.map(item=>item.id)).size===items.length;
+  if (!value.tasks.every(t=>t && integer(t.id,0,Number.MAX_SAFE_INTEGER-1) && words(t.name,100) && integer(t.minutes,1,1440) && integer(t.importance,0,2) && isDate(t.day) && ['must','done','demo'].every(k=>typeof t[k]==='boolean') && (t.move===null || integer(t.move,0,Number.MAX_SAFE_INTEGER-1))) || !unique(value.tasks)) throw Error();
+  if (!value.moves.every(m=>m && integer(m.id,0,Number.MAX_SAFE_INTEGER-1) && isDate(m.from) && shift(m.from,1)===m.to && words(m.reason,200) && Array.isArray(m.ids) && m.ids.length && new Set(m.ids).size===m.ids.length && m.ids.every(id=>integer(id,0,Number.MAX_SAFE_INTEGER-1)) && typeof m.undone==='boolean') || !unique(value.moves)) throw Error();
+  if (!Object.entries(value.budgets).every(([date,n])=>isDate(date) && integer(n,0,1440))) throw Error();
+  return {version:1,budgets:Object.fromEntries(Object.entries(value.budgets)),tasks:value.tasks.map(({id,name,minutes,importance,must,day,done,demo,move})=>({id,name,minutes,importance,must,day,done,demo,move})),moves:value.moves.map(({id,from,to,reason,ids,undone})=>({id,from,to,reason,ids,undone}))};
+}
+let data={version:1,budgets:{[day]:150},tasks:demo,moves:[]};
+try {
+  const stored=localStorage.getItem(key);
+  if(stored===null) localStorage.setItem(key,JSON.stringify(data));
+  else data=parse(stored);
+} catch {$('#status').textContent='无法读取本地数据，请检查浏览器存储设置。'}
+const save = () => {
+  try {localStorage.setItem(key,JSON.stringify(data)); $('#status').textContent='已保存到此设备。'} catch {$('#status').textContent='无法写入本地存储，请导出备份。'}
+  render();
+};
+const addNode=(parent,tag,content,classes)=>{const el=document.createElement(tag);el.textContent=content;if(classes)el.className=classes;parent.append(el);return el};
+const button=(parent,text,run)=>{const el=addNode(parent,'button',text);el.type='button';el.onclick=run;return el};
+const nextId=items=>Math.max(-1,...items.map(item=>item.id))+1;
+const active=()=>data.tasks.filter(t=>t.day===day);
+const total=()=>active().reduce((sum,t)=>sum+t.minutes,0);
+const budget=()=>data.budgets[day]??240;
+const deltaText=delta=>delta<0?'超出 '+(-delta)+' 分钟':'余量 '+delta+' 分钟';
+const canUndo=m=>!m.undone && m.ids.every(id=>data.tasks.some(t=>t.id===id && t.day===m.to && !t.done && t.move===m.id));
+function render(){
+  $('#date').textContent=day;
+  $('#today').setAttribute('aria-pressed',day===localDate());
+  $('#tomorrow').setAttribute('aria-pressed',day===localDate(1));
+  $('#budget').value=budget();
+  $('#total').textContent=deltaText(budget()-total());
+  $('#total').className=total()>budget()?'warn':'';
+  const done=active().filter(t=>t.done);
+  const pending=active().filter(t=>!t.done).sort((a,b)=>Number(b.must)-Number(a.must)||b.importance-a.importance||a.id-b.id);
+  let used=done.reduce((sum,t)=>sum+t.minutes,0);
+  $('#details').textContent='已安排 '+total()+' 分钟 · 已完成 '+used+' 分钟';
+  const list=$('#list');list.replaceChildren();
+  $('#clear').hidden=!data.tasks.some(t=>t.demo);
+  if(!active().length) addNode(list,'p','这一天还没有安排。','muted');
+  for(const t of [...pending,...done]){
+    const row=addNode(list,'div','','row');
+    const check=addNode(row,'input','');check.type='checkbox';check.checked=t.done;check.setAttribute('aria-label','完成 '+t.name);
+    check.id='done-'+t.id;
+    check.onchange=()=>{
+      t.done=check.checked;
+      if(t.done)t.move=null;
+      save();
+      document.getElementById(check.id)?.focus({preventScroll:true});
+    };
+    if(!t.done)used+=t.minutes;
+    addNode(row,'span',t.name+(t.demo?' · 演示':'')+(t.must?' · 必做':''),'grow');
+    addNode(row,'small',t.minutes+' 分钟 · '+(t.done?'已完成':used<=budget()?'排得下':'超出预算'),!t.done&&used>budget()?'warn':'muted');
+    button(row,'编辑',()=>edit(t));
+  }
+  const history=$('#history');history.replaceChildren();
+  const moves=data.moves.filter(m=>m.from===day||m.to===day).slice().reverse();
+  if(!moves.length) addNode(history,'p','暂无变动。','muted');
+  for(const m of moves){
+    const row=addNode(history,'div','','row');
+    addNode(row,'span',m.from+' → '+m.to+' · '+m.ids.length+' 项 · '+m.reason,'grow');
+    if(canUndo(m))button(row,'撤销',()=>{data.tasks.forEach(t=>{if(m.ids.includes(t.id)){t.day=m.from;t.move=null}});m.undone=true;save()});
+    else addNode(row,'small',m.undone?'已撤销':'不可撤销','muted');
+  }
+}
+let editing=null, urgent=false;
+function edit(task=null, rush=false){
+  editing=task;urgent=rush;
+  $('#editor-title').textContent=task?'编辑事项':rush?'加入急事':'添加事项';
+  $('#name').value=task?.name??'';$('#minutes').value=task?.minutes??30;$('#importance').value=task?.importance??(rush?2:1);$('#must').checked=task?.must??rush;
+  $('#editor').showModal();
+}
+$('#task-form').onsubmit=event=>{
+  event.preventDefault();
+  const name=$('#name').value.trim();
+  if(!name){$('#name').setCustomValidity('请输入事项名称。');$('#name').reportValidity();return}
+  const fields={name,minutes:$('#minutes').valueAsNumber,importance:Number($('#importance').value),must:$('#must').checked};
+  if(editing)Object.assign(editing,fields);
+  else data.tasks.push({id:nextId(data.tasks),...fields,day,done:false,demo:false,move:null});
+  $('#editor').close();save();if(urgent)adjust();
+};
+function adjust(){
+  const choices=$('#choices');choices.replaceChildren();
+  const candidates=active().filter(t=>!t.done&&!t.must);
+  if(!candidates.length)addNode(choices,'p','当前没有可延后的事项。','muted');
+  for(const task of candidates){
+    const label=addNode(choices,'label','','row');const input=addNode(label,'input','');input.type='checkbox';input.value=task.id;
+    addNode(label,'span',task.name+' · '+task.minutes+' 分钟'+(task.demo?' · 演示':''));
+  }
+  $('#reason').value='';movePreview();$('#move').showModal();
+}
+function picked(){return Array.from($('#choices').querySelectorAll(':checked'),el=>Number(el.value))}
+function movePreview(){
+  const ids=picked();const freed=active().filter(t=>ids.includes(t.id)).reduce((sum,t)=>sum+t.minutes,0);
+  $('#preview').textContent='腾出 '+freed+' 分钟 · 推迟后'+deltaText(budget()-total()+freed);
+  $('#commit').disabled=!ids.length;
+}
+$('#choices').onchange=movePreview;
+$('#move-form').onsubmit=event=>{
+  event.preventDefault();
+  const reason=$('#reason').value.trim();
+  const ids=picked();
+  if(!reason){$('#reason').setCustomValidity('请填写变动原因。');$('#reason').reportValidity();return}
+  if(!ids.length)return;
+  const id=nextId(data.moves);const to=shift(day,1);
+  active().forEach(t=>{if(ids.includes(t.id)){t.day=to;t.move=id}});
+  data.moves.push({id,from:day,to,reason,ids,undone:false});$('#move').close();save();
+};
+$('#budget').onchange=()=>{const input=$('#budget');if(input.reportValidity()){data.budgets[day]=input.valueAsNumber;save()}};
+$('#add').onclick=()=>edit();
+$('#urgent').onclick=()=>edit(null,true);
+$('#adjust').onclick=adjust;
+function view(date){day=date;render()}
+$('#today').onclick=()=>view(localDate());
+$('#tomorrow').onclick=()=>view(localDate(1));
+$('#prev').onclick=()=>view(shift(day,-1));
+$('#next').onclick=()=>view(shift(day,1));
+$('#clear').onclick=()=>{
+  if(!confirm('清除所有日期的演示事项？你添加的事项会保留。'))return;
+  const demoIds=new Set(data.tasks.filter(t=>t.demo).map(t=>t.id));
+  data.tasks=data.tasks.filter(t=>!t.demo);
+  data.moves=data.moves.map(move=>({...move,ids:move.ids.filter(id=>!demoIds.has(id))})).filter(move=>move.ids.length);
+  save();
+};
+for(const selector of ['#name','#reason']) {
+  const input=$(selector);
+  input.oninput=()=>input.setCustomValidity('');
+}
+document.querySelectorAll('[data-close]').forEach(el=>el.onclick=()=>el.closest('dialog').close());
+$('#backup').onclick=()=>$('#files').showModal();
+$('#export').onclick=()=>{
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  const link=document.createElement('a');link.href=url;link.download='rike-plan.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+$('#import').onchange=async event=>{
+  const file=event.target.files[0];if(!file)return;
+  try{
+    if(file.size>2000000)throw Error();
+    const imported=parse(await file.text());
+    if(confirm('用备份替换此设备上的现有计划？')){data=imported;save();$('#file-status').textContent='备份已恢复。'}
+  }catch{$('#file-status').textContent='备份格式无效，原计划已保留。'}
+  event.target.value='';
+};
+function refreshDate(){
+  const current=localDate();
+  if(today===current || document.querySelector('dialog[open]'))return;
+  if(day===today)day=current;
+  today=current;
+  render();
+}
+window.addEventListener('focus',refreshDate);
+document.addEventListener('visibilitychange',refreshDate);
+setInterval(refreshDate,30000);
+render();
+</script>
+</body>
+</html>

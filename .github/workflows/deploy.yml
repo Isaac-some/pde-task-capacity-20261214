@@ -1,0 +1,168 @@
+name: Validate and deploy static site
+"on":
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check local HTML and parse JavaScript without running it
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import unquote, urlsplit
+          import json, stat, subprocess
+
+          root = Path('public')
+          if not root.is_dir() or root.is_symlink() or not (root / 'index.html').is_file():
+              raise SystemExit('Missing public/index.html or unsafe public directory')
+          files = []
+          for path in sorted(root.rglob('*')):
+              if path.is_symlink() or path.name.startswith('.'):
+                  raise SystemExit(f'Link or hidden entry: {path!r}')
+              if path.is_dir():
+                  continue
+              info = path.stat()
+              if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.suffix not in {'.html','.css','.js','.webp'}:
+                  raise SystemExit(f'Unexpected entry: {path!r}')
+              files.append(path)
+
+          def check_js(source, label, kind):
+              # Parse stdin only. Never invoke a site's package scripts or evaluate modules.
+              result = subprocess.run(['node', '--check', '--input-type=' + kind],
+                                      input=source, text=True, capture_output=True, timeout=20)
+              if result.returncode:
+                  lines = result.stderr.splitlines()
+                  where = next((s for s in lines if s.startswith('[stdin]:')), 'unknown line')
+                  raise SystemExit(f'{label}: JavaScript parse error ({where})')
+
+          scripts = set()
+          def local(path, value):
+              u = urlsplit(value)
+              name = unquote(u.path)
+              if u.scheme or u.netloc or name.startswith('/') or '\\' in name or not name:
+                  raise SystemExit(f'{path!r}: expected a relative asset path')
+              target = (path.parent / name).resolve()
+              if not target.is_relative_to(root.resolve()):
+                  raise SystemExit(f'{path!r}: asset outside public')
+              if target.is_dir():
+                  target = target / 'index.html'
+              if not target.is_file():
+                  raise SystemExit(f'{path!r}: missing file {name!r}')
+              return root / target.relative_to(root.resolve())
+
+          class Document(HTMLParser):
+              def __init__(self, path):
+                  super().__init__()
+                  self.path = path
+                  self.tags = set()
+                  self.stack = []
+                  self.chunk = []
+                  self.kind = ''
+                  self.src = None
+
+              def handle_starttag(self, tag, attrs):
+                  self.tags.add(tag)
+                  a = dict(attrs)
+                  line = self.getpos()[0]
+                  if tag in {'script','style','textarea','title'}:
+                      self.stack.append(tag)
+                  if tag == 'script':
+                      self.chunk = []
+                      self.kind = (a.get('type') or '').lower().split(';')[0].strip()
+                      self.src = a.get('src')
+                      self.label = f'{self.path}:{line}'
+                  if tag in {'img','source'} and a.get('src'):
+                      local(self.path, a['src'])
+                  if tag == 'link' and 'stylesheet' in (a.get('rel') or '').lower().split():
+                      local(self.path, a.get('href') or '')
+                  for key, value in attrs:
+                      if key.startswith('on') and value:
+                          check_js('(function(event){\n' + value + '\n})', f'{self.path}:{line}', 'commonjs')
+
+              def handle_data(self, text):
+                  if self.stack and self.stack[-1] == 'script':
+                      self.chunk.append(text)
+
+              def handle_endtag(self, tag):
+                  if tag in {'script','style','textarea','title'} and (not self.stack or self.stack.pop() != tag):
+                      raise SystemExit(f'{self.path}: unbalanced {tag}')
+                  if tag != 'script':
+                      return
+                  source = ''.join(self.chunk)
+                  if self.kind in {'application/json','application/ld+json','importmap','speculationrules'}:
+                      json.loads(source)
+                      return
+                  if self.kind not in {'','module','application/javascript','text/javascript','text/ecmascript','application/ecmascript'}:
+                      raise SystemExit(f'{self.label}: unsupported script type')
+                  kind = 'module' if self.kind == 'module' else 'commonjs'
+                  if self.src is not None:
+                      file = local(self.path, self.src)
+                      if file.suffix != '.js' or source.strip():
+                          raise SystemExit(f'{self.label}: invalid external script tag')
+                      scripts.add((file, kind))
+                  elif source.strip():
+                      check_js(source, self.label, kind)
+
+              def validate(self):
+                  self.feed(self.path.read_text(encoding='utf-8-sig'))
+                  self.close()
+                  if self.stack or 'title' not in self.tags or not self.tags.intersection({'html','body','main'}):
+                      raise SystemExit(f'{self.path}: incomplete HTML document')
+
+          for path in files:
+              if path.suffix == '.html':
+                  Document(path).validate()
+              elif path.suffix == '.webp':
+                  with path.open('rb') as stream:
+                      head = stream.read(12)
+                  if head[:4] != b'RIFF' or head[8:] != b'WEBP':
+                      raise SystemExit(f'{path}: malformed WebP header')
+              elif path.suffix == '.css':
+                  path.read_text(encoding='utf-8-sig')
+          linked = {file for file, _ in scripts}
+          scripts.update((p, 'module') for p in files if p.suffix == '.js' and p not in linked)
+          for path, kind in sorted(scripts):
+              check_js(path.read_text(encoding='utf-8-sig'), path, kind)
+          print(f'Validated {len(files)} static files')
+          PY
+      - name: Read Pages configuration
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Upload public files only
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ./public
+          include-hidden-files: false
+
+  deploy:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish verified Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

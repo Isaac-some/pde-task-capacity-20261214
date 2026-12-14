@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>日量 · 每日工时计划</title>
+<link rel="stylesheet" href="style.css">
+<body>
+<header class="bar"><div class="wrap top"><div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#183e36"/><path d="M11 26h18M11 20h13M11 14h8" stroke="#c5f078" stroke-width="2.5" stroke-linecap="round"/><circle cx="29" cy="14" r="2.5" fill="#c5f078"/></svg><div><strong>日量</strong><small>每日工时计划</small></div></div><button id="backup"><span aria-hidden="true">⇅</span> 数据备份</button></div></header>
+<main class="wrap">
+<div class="dayline"><div><p class="eyebrow" id="date-label"></p><h1 id="day-title"></h1></div><nav aria-label="计划日期"><button id="today">今天</button><button id="tomorrow">明天</button><label class="calendar" title="选择日期"><span aria-hidden="true">▦</span><input id="date" type="date" aria-label="选择计划日期"></label></nav></div>
+<section class="hero" aria-labelledby="capacity-title"><div class="hero-body"><div class="hero-head"><h2 id="capacity-title">工时概览</h2><button id="budget">设置可用工时</button></div><div id="metrics" class="metrics"></div><div id="meter" class="meter" aria-hidden="true"></div><div id="legend" class="legend"></div></div><div class="hero-art" aria-hidden="true"><svg viewBox="0 0 260 220" fill="none"><defs><pattern id="dots" width="13" height="13" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#b8e6bc" opacity=".3"/></pattern></defs><path fill="url(#dots)" d="M0 0h260v220H0z"/><g transform="rotate(-17 132 110)"><rect x="50" y="44" width="154" height="132" rx="24" fill="#234b40" stroke="#7eac89"/><path d="M72 86h110M72 111h110M72 136h110" stroke="#527867" stroke-width="9" stroke-linecap="round"/><path d="M72 86h72M72 111h96M72 136h42" stroke="#bfe982" stroke-width="9" stroke-linecap="round"/><circle cx="184" cy="50" r="29" fill="#c5f078"/><path d="M184 37v13l8 5" stroke="#183e36" stroke-width="2.8" stroke-linecap="round"/><circle cx="184" cy="50" r="16" stroke="#183e36" stroke-width="2"/></g><path d="M225 143v20m-10-10h20M38 53v12m-6-6h12" stroke="#bfe982" stroke-linecap="round"/></svg></div></section>
+<div id="alerts"></div>
+<div class="workspace"><section class="list-panel" aria-labelledby="list-title"><div class="panel-head"><div><h2 id="list-title">计划清单</h2><p id="list-caption"></p></div><div class="actions"><button id="urgent" class="urgent">⚡ 紧急调整</button><button id="add" class="primary">＋ 新增事项</button></div></div><div id="tasks"></div></section>
+<aside><section class="side"><h2>调整记录</h2><div id="history"></div></section><section id="demo" class="demo"></section></aside></div>
+<footer>日量 <span>·</span> 数据保存在此浏览器</footer>
+</main>
+<dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title"></h2><button id="close" aria-label="关闭">×</button></div><div id="dialog-body"></div></dialog>
+<div id="notice" class="notice" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

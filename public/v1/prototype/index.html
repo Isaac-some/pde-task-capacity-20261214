@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f6f3ea">
+<title>今日有余</title>
+<style>
+:root{font-family:system-ui,-apple-system,"PingFang SC",sans-serif;color:#18372d;background:#f6f3ea;font-size:16px}*{box-sizing:border-box}body{margin:0}main,header{width:min(100% - 32px,1020px);margin:auto}header{display:flex;justify-content:space-between;align-items:center;padding:17px 0;border-bottom:1px solid #cfd6c8}h1,h2,h3,p{margin:0}h1{font-size:42px;margin:16px 0}h2{margin-bottom:12px}h3{margin:10px 0}button,input,select,textarea{font:inherit;color:inherit}button{background:#fffdf6;border:1px solid #a8baab;border-radius:8px;padding:8px 12px;cursor:pointer;min-height:42px}button.primary{background:#184f3c;color:white;border-color:#184f3c}button.accent{background:#f8d774;border-color:#d5b249}button:disabled{opacity:.5;cursor:default}input,select,textarea{width:100%;padding:9px;border:1px solid #a8baab;border-radius:7px;background:#fffdf6}input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:#184f3c}.row,.toolbar,.tabs{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.toolbar{margin:14px 0}.tabs{margin-top:14px}.active{background:#e3ecdf;font-weight:bold}.summary,.box{background:#fffdf6;border:1px solid #d5dbce;border-radius:12px;padding:16px;margin:12px 0}.summary,.compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.summary strong{display:block;font-size:29px}.notice{background:#fbe8d8;color:#833a24;padding:10px;border-radius:7px;margin:9px 0}.muted,small{color:#52695e}.task,.choice{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid #e4e8de}.task .copy,.choice .copy{flex:1;min-width:0;overflow-wrap:anywhere}.task .copy small,.choice small{display:block}.empty{padding:10px 0}.tag{font-size:12px;background:#e4ecde;display:inline-block;padding:2px 6px;border-radius:4px}.danger{color:#8f391f}.fields{display:grid;gap:12px}.check{display:flex;align-items:center;gap:9px}.fieldrow{display:grid;grid-template-columns:1fr 1fr;gap:12px}label:not(.check,.choice){display:grid;gap:4px}dialog{border:1px solid #bfcbbe;border-radius:16px;padding:20px;max-height:90dvh;color:inherit;background:#f6f3ea;width:min(100% - 24px,720px)}dialog::backdrop{background:#132c22a0}dialog form{display:grid;gap:12px}.dialoghead,.actions{display:flex;justify-content:space-between;align-items:center;gap:8px}.actions{justify-content:flex-end}.compare .box{margin:0;padding:10px}.compare ul{padding-left:18px;margin:5px 0;overflow-wrap:anywhere}#status{padding:10px 0;min-height:32px}.dialoghead h2{margin:0}.source{overflow-wrap:anywhere}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #ac650d;outline-offset:2px}@media(max-width:560px){h1{font-size:32px}.task{gap:7px}.task button{padding:6px 8px}.compare{grid-template-columns:1fr}.dialoghead{align-items:flex-start}}
+
+.impact{position:sticky;top:-20px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:6px;background:#e3ecdf;border:1px solid #b8c9ba;border-radius:8px;padding:6px 8px}.impact-output{font-size:14px}.impact-output small{display:block}.choice:has(input:checked){background:#e3ecdf}.choice{padding-inline:6px}.history-link{margin-left:auto}
+</style>
+</head>
+<body>
+<header><strong>今日有余</strong><button type="button" data-action="backup">备份</button></header>
+<main>
+<div id="app"></div>
+<div id="status" role="status"></div>
+</main>
+<dialog id="modal" aria-labelledby="dialog-title"></dialog>
+<script>
+"use strict";
+
+const version = 1;
+const key = "jinri-youyu:" + location.pathname.replace(/[^/]*$/, "");
+const priorities = { high: "高", medium: "中", low: "低" };
+const rank = { high: 0, medium: 1, low: 2 };
+const app = document.querySelector("#app");
+const modal = document.querySelector("#modal");
+const status = document.querySelector("#status");
+
+const blank = () => ({ version, days: {}, tasks: [], adjustments: [] });
+const id = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
+const dateString = date => [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((n, i) => String(n).padStart(i ? 2 : 4, "0")).join("-");
+const today = () => dateString(new Date());
+function near(day, offset) {
+  const date = new Date(day + "T12:00:00");
+  date.setDate(date.getDate() + offset);
+  return dateString(date);
+}
+const dateLabel = day => new Intl.DateTimeFormat("zh-CN", { month:"long", day:"numeric", weekday:"short" }).format(new Date(day + "T12:00:00"));
+const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[c]);
+const esc = escapeHtml;
+const capacity = day => state.days[day]?.minutes ?? 0;
+const isActive = adjustment => !adjustment.undone;
+const adjustmentMap = () => new Map(state.adjustments.map(item => [item.id, item]));
+function plannedDay(task, adjustments) {
+  for (let index = task.moves.length - 1; index >= 0; index--) {
+    const move = task.moves[index];
+    if (!move.by || !adjustments.get(move.by)?.undone) return move.date;
+  }
+  return task.date;
+}
+function tasksOn(day) {
+  const adjustments = adjustmentMap();
+  return state.tasks.filter(task =>
+    (!task.createdBy || !adjustments.get(task.createdBy)?.undone) &&
+    (task.done?.date ?? plannedDay(task, adjustments)) === day
+  );
+}
+function schedule(tasks, minutes) {
+  const completed = tasks.filter(task => task.done);
+  const used = completed.reduce((total, task) => total + task.done.minutes, 0);
+  const pending = tasks.filter(task => !task.done);
+  pending.sort((a, b) => Number(b.must) - Number(a.must) || rank[a.priority] - rank[b.priority]);
+  const planned = pending.reduce((total, task) => total + task.minutes, 0);
+  const arranged = [], conflicts = [], overflow = [];
+  let remaining = Math.max(0, minutes - used);
+  for (const task of pending) {
+    if (task.minutes <= remaining) {
+      arranged.push(task);
+      remaining -= task.minutes;
+    } else {
+      (task.must ? conflicts : overflow).push(task);
+    }
+  }
+  return { completed, used, planned, arranged, conflicts, overflow, remaining, excess:Math.max(0, used + planned - minutes) };
+}
+
+const validDate = value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  Number(value.slice(0, 4)) >= 1000 && Number.isFinite(new Date(value + "T12:00:00").getTime()) && near(value, 0) === value;
+const validId = value => typeof value === "string" && /^[\da-f]{32}$/.test(value);
+const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+const validText = (value, max) => typeof value === "string" && value.trim().length > 0 && value.length <= max;
+const shape = (value, keys) => !!value && typeof value === "object" && !Array.isArray(value) &&
+  Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
+
+function validated(data) {
+  function requireValid(test) {
+    if (!test) throw new Error("备份内容有误，请选择完整的「今日有余」JSON 备份。");
+  }
+  requireValid(shape(data, ["version","days","tasks","adjustments"]));
+  if (data.version !== version) throw new Error("这个备份版本暂不支持。");
+  requireValid(data.days && typeof data.days === "object" && !Array.isArray(data.days) &&
+    Array.isArray(data.tasks) && Array.isArray(data.adjustments));
+  for (const [day, values] of Object.entries(data.days)) {
+    requireValid(validDate(day) && shape(values, ["minutes","demo"]) &&
+      integer(values.minutes, 0, 1440) && typeof values.demo === "boolean");
+  }
+  const taskIds = new Set(), adjustments = new Map();
+  for (const entry of data.adjustments) {
+    requireValid(shape(entry, ["id","date","urgent","reason","undone"]) &&
+      validId(entry.id) && !adjustments.has(entry.id) && validDate(entry.date) &&
+      validId(entry.urgent) && validText(entry.reason, 300) && typeof entry.undone === "boolean");
+    adjustments.set(entry.id, entry);
+  }
+  for (const task of data.tasks) {
+    requireValid(shape(task, ["id","title","minutes","priority","must","date","done","moves","createdBy","demo"]) &&
+      validId(task.id) && !taskIds.has(task.id) && validText(task.title, 80) &&
+      integer(task.minutes, 1, 1440) && typeof task.priority === "string" && Object.hasOwn(rank, task.priority) &&
+      typeof task.must === "boolean" && validDate(task.date) && typeof task.demo === "boolean" &&
+      Array.isArray(task.moves));
+    taskIds.add(task.id);
+    requireValid(task.done === null || (shape(task.done, ["date","minutes"]) &&
+      validDate(task.done.date) && integer(task.done.minutes, 1, 1440)));
+    requireValid(task.createdBy === null || (adjustments.get(task.createdBy)?.urgent === task.id &&
+      adjustments.get(task.createdBy).date === task.date));
+    const sources = new Set();
+    for (const move of task.moves) {
+      requireValid(shape(move, ["date","by"]) && validDate(move.date) &&
+        (move.by === null || (adjustments.has(move.by) && !sources.has(move.by) &&
+        adjustments.get(move.by).urgent !== task.id && near(adjustments.get(move.by).date, 1) === move.date)));
+      if (move.by) sources.add(move.by);
+    }
+  }
+  const tasks = new Map(data.tasks.map(task => [task.id, task]));
+  for (const entry of data.adjustments) requireValid(tasks.get(entry.urgent)?.createdBy === entry.id);
+  return data;
+}
+
+let state = blank();
+let lastSaved = null;
+let loadError = "";
+let anchor = today();
+let selectedDay = anchor;
+try {
+  lastSaved = localStorage.getItem(key);
+  if (lastSaved !== null) state = validated(JSON.parse(lastSaved));
+} catch {
+  loadError = "无法读取此设备上的计划。导入有效备份可替换原数据。";
+}
+function notify(message) {
+  status.textContent = message;
+}
+function commit(update, message, restoring = false) {
+  const errorArea = modal.open ? modal.querySelector("[data-error]") : status;
+  if (loadError && !restoring) {
+    errorArea.textContent = loadError;
+    return false;
+  }
+  try {
+    if (localStorage.getItem(key) !== lastSaved) {
+      errorArea.textContent = "此计划已在另一个页面更新。请刷新后再修改。";
+      return false;
+    }
+    const next = structuredClone(state);
+    update(next);
+    const serialized = JSON.stringify(next);
+    localStorage.setItem(key, serialized);
+    lastSaved = serialized;
+    state = next;
+    loadError = "";
+    render();
+    notify(message);
+    return true;
+  } catch {
+    errorArea.textContent = "保存失败。请检查浏览器的本地存储空间后重试。";
+    return false;
+  }
+}
+function makeTask(day, fields, extra = {}) {
+  return { id:id(), ...fields, date:day, done:null, moves:[], createdBy:null, demo:false, ...extra };
+}
+function seed() {
+  const day = selectedDay;
+  if (capacity(day) || tasksOn(day).length || Object.hasOwn(state.days, day)) return;
+  commit(next => {
+    next.days[day] = { minutes:300, demo:true };
+    const sample = [
+      ["回复客户反馈",45,"medium",false], ["提交项目方案",80,"high",true],
+      ["核对发版清单",60,"medium",true], ["梳理下周需求",65,"high",false],
+      ["整理会议纪要",50,"high",false], ["更新项目进度",40,"medium",false],
+      ["归档设计素材",25,"low",false]
+    ];
+    next.tasks.push(...sample.map(([title, minutes, priority, must], index) => makeTask(day,
+      { title, minutes, priority, must }, { demo:true, done:index === 0 ? { date:day, minutes } : null })));
+  }, "已载入演示计划。");
+}
+function clearDemo() {
+  if (!confirm("清除所有日期的演示事项和未修改过的演示工时？")) return;
+  commit(next => {
+    next.tasks = next.tasks.filter(task => !task.demo);
+    for (const [day, values] of Object.entries(next.days)) {
+      if (values.demo) delete next.days[day];
+    }
+  }, "已清除演示数据。");
+}
+function go(day) {
+  if (!validDate(day)) return;
+  selectedDay = day;
+  render();
+}
+function syncDay() {
+  const current = today();
+  if (current === anchor) return;
+  if (selectedDay === anchor) selectedDay = current;
+  anchor = current;
+  render();
+}
+function readTask(form) {
+  const title = form.elements.title.value.trim();
+  if (!title) throw new Error("请填写事项名称。");
+  return { title, minutes:Number(form.elements.minutes.value), priority:form.elements.priority.value, must:form.elements.must.checked };
+}
+function dialog(title, content, submitLabel = "") {
+  modal.innerHTML = `<form id="dialog-form"><div class="dialoghead"><h2 id="dialog-title">${title}</h2>
+    <button type="button" data-action="close" aria-label="关闭">关闭</button></div>
+    ${content}<p data-error role="alert" class="danger"></p>
+    ${submitLabel ? `<div class="actions"><button type="button" data-action="close">取消</button><button class="primary" type="submit">${submitLabel}</button></div>` : ""}</form>`;
+  modal.showModal();
+  return modal.querySelector("form");
+}
+function submit(form, handler) {
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    form.querySelector("[data-error]").textContent = "";
+    try {
+      handler();
+    } catch (error) {
+      form.querySelector("[data-error]").textContent = error.message;
+    }
+  });
+}
+function taskFields(task = {}) {
+  return `<div class="fields"><label>事项名称<input name="title" id="task-title" maxlength="80" required value="${esc(task.title ?? "")}" placeholder="例如，提交项目方案"></label>
+    <div class="fieldrow"><label>预计耗时（分钟）<input name="minutes" id="task-minutes" type="number" min="1" max="1440" step="1" required value="${task.minutes ?? ""}" inputmode="numeric"></label>
+    <label>重要程度<select name="priority" id="task-priority">${Object.entries(priorities).map(([value, label]) => `<option value="${value}" ${value === (task.priority ?? "medium") ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
+    <label class="check"><input name="must" id="task-must" type="checkbox" ${task.must ? "checked" : ""}>当天必须完成</label></div>`;
+}
+function editTask(task) {
+  const day = selectedDay;
+  const form = dialog(task ? "编辑事项" : "新增事项", taskFields(task) +
+    (task?.done ? `<p class="muted">完成时计入 ${task.done.minutes} 分钟。修改预计耗时后，已用工时保持原值。</p>` : ""), "保存事项");
+  submit(form, () => {
+    const fields = readTask(form);
+    if (commit(next => {
+      if (task) Object.assign(next.tasks.find(item => item.id === task.id), fields);
+      else next.tasks.push(makeTask(day, fields));
+    }, task ? "事项已更新。" : "事项已添加。")) modal.close();
+  });
+}
+function editCapacity() {
+  const day = selectedDay;
+  const form = dialog("设置可用工时", `<label>${dateLabel(day)}实际能工作的分钟数
+    <input id="capacity-minutes" name="minutes" type="number" min="0" max="1440" step="1" required value="${capacity(day)}" inputmode="numeric"></label>`, "保存工时");
+  submit(form, () => {
+    if (commit(next => { next.days[day] = { minutes:Number(form.elements.minutes.value), demo:false }; }, "可用工时已更新。")) modal.close();
+  });
+}
+function toggleTask(task) {
+  const done = task.done ? null : { date:selectedDay, minutes:task.minutes };
+  if (commit(next => { next.tasks.find(item => item.id === task.id).done = done; },
+    done ? `已完成，计入 ${done.minutes} 分钟。` : "已重新列为待办。")) {
+    app.querySelector(`[data-action="toggle"][data-id="${task.id}"]`)?.focus({ preventScroll:true });
+  }
+}
+function moveTask(task) {
+  const destination = selectedDay;
+  if (commit(next => { next.tasks.find(item => item.id === task.id).moves.push({ date:destination, by:null }); },
+    `已移到 ${dateLabel(destination)}。`)) app.querySelector("#add-task")?.focus();
+}
+function undo(entry) {
+  if (entry.undone) return;
+  const logged = state.tasks.find(task => task.id === entry.urgent)?.done;
+  const message = "撤销这次调整？紧急事项会移除，由这次调整延期且未另行改期的事项会回到原计划日。";
+  if (!confirm(message + (logged ? `急活已计入的 ${logged.minutes} 分钟也会扣回。` : ""))) return;
+  commit(next => { next.adjustments.find(item => item.id === entry.id).undone = true; }, "已撤销这次调整。");
+}
+function openUrgent() {
+  const day = selectedDay;
+  const existing = tasksOn(day);
+  const before = schedule(existing, capacity(day));
+  const tomorrow = near(day, 1);
+  const form = dialog("紧急调整", `<div class="impact">
+    <div class="impact-output" id="impact-output" role="status"></div>
+    <button type="button" id="view-comparison">看对比</button></div><p class="muted">添加急活，再选出要移到 ${dateLabel(tomorrow)} 的事项。</p>
+    ${taskFields({ priority:"high", must:true })}
+    <section><h3>选择延期事项</h3>
+      <div>${[...before.arranged, ...before.conflicts, ...before.overflow].map(task => `<label class="choice">
+        <input type="checkbox" name="defer" value="${task.id}"><span class="copy">${esc(task.title)}<small>${task.minutes} 分钟 · ${priorities[task.priority]}重要度${task.must ? " · 必做" : ""}</small></span></label>`).join("") || '<p class="muted">当天没有待办可延期。</p>'}</div>
+    </section>
+    <section id="comparison-section" tabindex="-1"><h3>调整前后</h3><div class="compare" id="comparison"></div></section>
+    <label>变动原因<textarea id="adjust-reason" name="reason" rows="2" maxlength="300" required placeholder="例如，线上问题需要当天处理"></textarea></label>`, "确认调整");
+  const deferred = () => new Set(Array.from(form.querySelectorAll("[name=defer]:checked"), input => input.value));
+  const comparison = form.querySelector("#comparison");
+  const impact = form.querySelector("#impact-output");
+  form.querySelector("#view-comparison").addEventListener("click", () => {
+    form.querySelector("#comparison-section").focus({ preventScroll:true });
+    form.querySelector("#comparison-section").scrollIntoView({ block:"center" });
+  });
+  function preview() {
+    const chosen = deferred();
+    const minutes = Number(form.elements.minutes.value);
+    const after = existing.filter(task => !chosen.has(task.id));
+    const hasEstimate = integer(minutes, 1, 1440);
+    if (hasEstimate) after.push({
+      title:form.elements.title.value.trim() || "紧急事项", minutes, priority:form.elements.priority.value,
+      must:form.elements.must.checked
+    });
+    const projected = schedule(after, capacity(day));
+    const overview = `超出 ${before.excess} → ${projected.excess} 分钟<small>延期 ${chosen.size} 项 · 必做冲突 ${projected.conflicts.length} 项</small>${hasEstimate ? "" : "<small>填好预计耗时即可预览急活。</small>"}`;
+    if (impact.innerHTML !== overview) impact.innerHTML = overview;
+    comparison.innerHTML = comparePanel("当前计划", before) + comparePanel("调整后 · 拟提交", projected, chosen.size);
+  }
+  form.addEventListener("input", preview);
+  form.addEventListener("change", preview);
+  preview();
+  submit(form, () => {
+    const fields = readTask(form);
+    const reason = form.elements.reason.value.trim();
+    if (!reason) throw new Error("请填写变动原因。");
+    const chosen = deferred();
+    const adjustmentId = id();
+    const urgent = makeTask(day, fields, { createdBy:adjustmentId });
+    if (commit(next => {
+      next.tasks.push(urgent);
+      for (const task of next.tasks) {
+        if (chosen.has(task.id)) task.moves.push({ date:tomorrow, by:adjustmentId });
+      }
+      next.adjustments.push({ id:adjustmentId, date:day, urgent:urgent.id, reason, undone:false });
+    }, `调整已保存${chosen.size ? `，${chosen.size} 项已移到次日` : ""}。`)) modal.close();
+  });
+}
+function comparePanel(label, result, moved) {
+  return `<div class="box"><strong>${label}</strong><p class="${result.excess ? "danger" : ""}">${result.excess ? `超出 ${result.excess} 分钟` : "未超时"}</p>
+    <p>可安排 ${result.arranged.length} 项</p>
+    ${result.arranged.length ? `<ul>${result.arranged.map(task => `<li>${esc(task.title)} · ${task.minutes} 分钟</li>`).join("")}</ul>` : ""}
+    ${result.conflicts.length ? `<p class="danger">必做冲突</p><ul>${result.conflicts.map(task => `<li>${esc(task.title)} · ${task.minutes} 分钟</li>`).join("")}</ul>` : ""}
+    ${moved === undefined ? "" : `<small>${moved} 项将移到次日</small>`}</div>`;
+}
+function backup() {
+  const form = dialog("数据备份", `<p>导出或恢复全部日期的工时、事项和调整记录。</p>
+    <button type="button" data-action="export" id="export-data">导出 JSON</button>
+    <label>选择 JSON 备份<input type="file" id="backup-file" accept=".json,application/json"></label>
+    <p id="import-summary" class="muted">选择文件后先校验，再由你确认替换。</p>
+    <button type="button" id="restore-data" disabled>确认替换本机数据</button>`);
+  const input = form.querySelector("#backup-file");
+  const summary = form.querySelector("#import-summary");
+  const restore = form.querySelector("#restore-data");
+  let parsed, selection = 0;
+  input.addEventListener("change", async () => {
+    const operation = ++selection;
+    parsed = undefined;
+    restore.disabled = true;
+    summary.textContent = "选择文件后先校验，再由你确认替换。";
+    const file = input.files[0];
+    if (!file) return;
+    try {
+      if (file.size > 20 * 1024 * 1024) throw new Error("文件超过 20 MB。");
+      const raw = await file.text();
+      if (operation !== selection || !modal.open || !form.isConnected) return;
+      let decoded;
+      try { decoded = JSON.parse(raw); } catch { throw new Error("文件不是有效的 JSON。"); }
+      parsed = validated(decoded);
+      summary.textContent = `校验通过。备份有 ${new Set([...Object.keys(parsed.days), ...parsed.tasks.map(task => task.date), ...parsed.tasks.flatMap(task => [...task.moves.map(move => move.date), ...(task.done ? [task.done.date] : [])])]).size} 个日期、${parsed.tasks.length} 条事项记录。`;
+      restore.disabled = false;
+    } catch (error) {
+      if (operation === selection) summary.textContent = error.message;
+    }
+  });
+  restore.addEventListener("click", () => {
+    if (!parsed || !confirm("用此备份替换本机所有计划？此操作无法撤销。")) return;
+    if (commit(next => Object.assign(next, parsed), "备份已恢复。", true)) modal.close();
+  });
+  submit(form, () => {});
+}
+function exportData() {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type:"application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `jinri-youyu-${today()}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function taskRow(task) {
+  return `<div class="task">
+    <button type="button" data-action="toggle" data-id="${task.id}" aria-label="${task.done ? "重新打开" : "完成"} ${esc(task.title)}">${task.done ? "恢复" : "完成"}</button>
+    <div class="copy"><strong>${esc(task.title)}</strong>
+    <small>${task.done ? `已用 ${task.done.minutes} 分钟` : `${task.minutes} 分钟 · ${priorities[task.priority]}重要度`}${task.must ? " · 必做" : ""}${task.demo ? " · 演示" : ""}</small></div>
+    <button type="button" data-action="edit" data-id="${task.id}" aria-label="编辑 ${esc(task.title)}">编辑</button>
+  </div>`;
+}
+function group(title, items, hint = "") {
+  if (!items.length) return "";
+  return `<section class="box"><h3>${title} · ${items.length} 项</h3>${hint ? `<p class="muted">${hint}</p>` : ""}${items.map(taskRow).join("")}</section>`;
+}
+function render() {
+  const day = selectedDay;
+  const dailyTasks = tasksOn(day);
+  const result = schedule(dailyTasks, capacity(day));
+  const previous = near(day, -1);
+  const unfinished = tasksOn(previous).filter(task => !task.done);
+  const records = state.adjustments.filter(entry => entry.date === day).reverse();
+  const hasDemo = Object.values(state.days).some(values => values.demo) || state.tasks.some(task => task.demo);
+  const label = day === anchor ? "今日计划" : day === near(anchor, 1) ? "明日计划" : "当日计划";
+  app.innerHTML = `<nav class="tabs" aria-label="计划日期">
+    <button data-action="prev" aria-label="前一天">‹</button>
+    <button data-action="today" class="${day === anchor ? "active" : ""}">今天</button>
+    <button data-action="tomorrow" class="${day === near(anchor, 1) ? "active" : ""}">明天</button>
+    <button data-action="next" aria-label="后一天">›</button>
+    <span class="muted">${dateLabel(day)}</span></nav>
+    <h1>${label}</h1>
+    ${loadError ? `<p class="notice">${loadError}</p>` : ""}
+    <section class="summary" aria-label="工时总览">
+      <div>可用工时<strong>${capacity(day)} 分钟</strong><button data-action="capacity">设置工时</button></div>
+      <div>已用工时<strong>${result.used} 分钟</strong>待办预计 ${result.planned} 分钟</div>
+      <div class="${result.excess ? "danger" : ""}">超出工时<strong>${result.excess} 分钟</strong></div>
+      <div>可安排<strong>${result.arranged.length} 项</strong>排完余 ${result.remaining} 分钟</div>
+    </section>
+    <div class="toolbar"><button class="primary" id="add-task" data-action="add">新增事项</button><button class="accent" data-action="urgent">紧急调整</button>
+    ${!dailyTasks.length && !Object.hasOwn(state.days,day) ? '<button data-action="demo">载入演示</button>' : ""}
+    ${hasDemo ? '<button data-action="clear-demo">清除演示</button>' : ""}
+    ${records.length ? '<button class="history-link" data-action="history">查看调整记录</button>' : ""}</div>
+    ${unfinished.length ? `<section class="box"><h3>前一日未完成 · ${unfinished.length} 项</h3>
+      <p class="muted">事项保留在 ${dateLabel(previous)}，可逐项移到当天。</p>${unfinished.map(task => `<div class="task"><div class="copy">${esc(task.title)}</div><button data-action="move" data-id="${task.id}" aria-label="移到当天 ${esc(task.title)}">移到当天</button></div>`).join("")}</section>` : ""}
+    ${group("必做冲突", result.conflicts, "这些必做事项放不进当天剩余工时。")}
+    ${group("可安排", result.arranged)}
+    ${group("排不下", result.overflow)}
+    ${group("已完成", result.completed)}
+    ${dailyTasks.length ? "" : '<p class="empty muted">当天暂无事项。</p>'}
+    ${records.length ? `<section class="box" id="history" tabindex="-1"><h3>调整记录</h3>${records.map(entry => `<div class="task"><div class="copy"><strong>${esc(state.tasks.find(task => task.id === entry.urgent)?.title ?? "紧急事项")}</strong><small>${esc(entry.reason)}</small></div>
+    ${entry.undone ? '<span class="tag">已撤销</span>' : `<button data-action="undo" data-id="${entry.id}">撤销调整</button>`}</div>`).join("")}</section>` : ""}`;
+}
+const actions = {
+  prev: () => go(near(selectedDay, -1)), next: () => go(near(selectedDay, 1)),
+  today: () => go(anchor), tomorrow: () => go(near(anchor, 1)),
+  capacity:editCapacity, add:() => editTask(), urgent:openUrgent,
+  demo:seed, "clear-demo":clearDemo,
+  history:() => {
+    const target = app.querySelector("#history");
+    target?.focus({ preventScroll:true });
+    target?.scrollIntoView({ block:"start" });
+  }, backup, export:exportData, close:() => modal.close()
+};
+document.addEventListener("click", event => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const action = button.dataset.action;
+  if (Object.hasOwn(actions, action)) {
+    actions[action]();
+    return;
+  }
+  if (action === "undo") {
+    const entry = state.adjustments.find(item => item.id === button.dataset.id);
+    if (entry) undo(entry);
+    return;
+  }
+  const task = state.tasks.find(item => item.id === button.dataset.id);
+  if (!task) return;
+  if (action === "toggle") toggleTask(task);
+  if (action === "edit") editTask(task);
+  if (action === "move") moveTask(task);
+});
+window.addEventListener("focus", syncDay);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncDay(); });
+setInterval(syncDay, 30000);
+render();
+</script>
+</body>
+</html>
